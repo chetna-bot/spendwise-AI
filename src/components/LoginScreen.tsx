@@ -18,6 +18,8 @@ export function LoginScreen() {
         setError('Sign-in window was closed before completing.');
       } else if (msg.includes('popup-blocked')) {
         setError('Browser blocked the sign-in popup. Please allow popups and try again.');
+      } else if (msg.includes('unauthorized-domain')) {
+        setError('This domain is not authorized for Google Sign-In yet. Add it in Firebase Console → Authentication → Settings → Authorized domains.');
       } else {
         setError('Unable to sign in right now. Please try again.');
       }

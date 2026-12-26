@@ -42,6 +42,71 @@ interface ExtractedDraft {
   lineItems: Array<{ name: string; amount: number }>;
 }
 
+const MAX_IMAGE_INPUT_BYTES = 6.5 * 1024 * 1024;
+const MAX_PDF_INPUT_BYTES = 3 * 1024 * 1024;
+const IMAGE_COMPRESS_THRESHOLD_BYTES = 2.2 * 1024 * 1024;
+const MAX_BASE64_CHARS = 3_900_000;
+
+function readFileAsBase64(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error('Could not read file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function prepareReceiptPayload(
+  file: File,
+): Promise<{ base64: string; mimeType: 'image/jpeg' | 'image/png' | 'image/webp' | 'application/pdf' }> {
+  const mime = file.type as 'image/jpeg' | 'image/png' | 'image/webp' | 'application/pdf';
+  if (mime === 'application/pdf' || file.size <= IMAGE_COMPRESS_THRESHOLD_BYTES) {
+    return { base64: await readFileAsBase64(file), mimeType: mime };
+  }
+
+  const bitmapUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not process receipt image.'));
+      el.src = bitmapUrl;
+    });
+
+    const maxDim = 2048;
+    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const width = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+    const height = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return { base64: await readFileAsBase64(file), mimeType: mime };
+    }
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+
+    for (const quality of [0.85, 0.72, 0.58]) {
+      const dataUrl = canvas.toDataURL('image/jpeg', quality);
+      const commaIdx = dataUrl.indexOf(',');
+      const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+      if (base64.length <= MAX_BASE64_CHARS) {
+        return { base64, mimeType: 'image/jpeg' };
+      }
+    }
+    throw new Error('Image is still too large after optimization. Please upload a smaller or cropped receipt.');
+  } finally {
+    URL.revokeObjectURL(bitmapUrl);
+  }
+}
+
 export function ReceiptScannerView({
   currency,
   accounts,
@@ -76,8 +141,12 @@ export function ReceiptScannerView({
       setError('Upload a JPG, PNG, WebP image, or PDF receipt.');
       return;
     }
-    if (file.size > 6.5 * 1024 * 1024) {
-      setError('File is too large. Keep receipts under 6.5 MB.');
+    if (file.type === 'application/pdf' && file.size > MAX_PDF_INPUT_BYTES) {
+      setError('PDF is too large. Keep PDF receipts under 3 MB (or upload a photo/screenshot).');
+      return;
+    }
+    if (file.size > MAX_IMAGE_INPUT_BYTES) {
+      setError('File is too large. Keep receipt images under 6.5 MB.');
       return;
     }
 
@@ -90,22 +159,13 @@ export function ReceiptScannerView({
 
     setScanning(true);
     try {
-      const base64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const result = String(reader.result || '');
-          const commaIdx = result.indexOf(',');
-          resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
-        };
-        reader.onerror = () => reject(new Error('Could not read file.'));
-        reader.readAsDataURL(file);
-      });
+      const { base64, mimeType } = await prepareReceiptPayload(file);
 
       const res = await authFetch('/api/ai/scan-receipt', {
         method: 'POST',
         body: JSON.stringify({
           imageBase64: base64,
-          mimeType: file.type,
+          mimeType,
           defaultCurrency: currency,
           categories: EXPENSE_CATEGORIES,
         }),
@@ -208,7 +268,7 @@ export function ReceiptScannerView({
               <>
                 <Upload className="w-8 h-8 text-emerald-400 mx-auto mb-3" />
                 <div className="text-sm font-medium text-white">Click to upload receipt</div>
-                <p className="text-xs text-slate-400 mt-1">JPG, PNG, WebP, or PDF up to 6.5 MB</p>
+                <p className="text-xs text-slate-400 mt-1">JPG, PNG, WebP (up to 6.5 MB) or PDF (up to 3 MB)</p>
               </>
             )}
           </div>
