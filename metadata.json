@@ -1,0 +1,6 @@
+{
+  "name": "SpendWise AI",
+  "description": "Smart Personal Finance Management System with real-time budgeting, accounts, recurring bills, savings goals, analytics, AI financial insights, and OCR receipt scanning.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
